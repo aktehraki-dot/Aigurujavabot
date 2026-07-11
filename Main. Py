@@ -1,0 +1,84 @@
+import os
+import telebot
+from flask import Flask, request
+from openai import OpenAI
+
+# 1. Fetch Environment Variables
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+HF_TOKEN = os.environ.get("HF_TOKEN")
+
+if not BOT_TOKEN or not HF_TOKEN:
+    raise ValueError("Missing BOT_TOKEN or HF_TOKEN in environment variables.")
+
+# 2. Initialize Telegram Bot, Flask App, and OpenAI Client
+bot = telebot.TeleBot(BOT_TOKEN)
+app = Flask(__name__)
+
+# Using your provided API setup
+client = OpenAI(
+    base_url="https://router.huggingface.co/v1",
+    api_key=HF_TOKEN,
+)
+
+# 3. Telegram Message Handler
+@bot.message_handler(func=lambda message: True)
+def handle_all_messages(message):
+    try:
+        # Show a "typing..." status in Telegram
+        bot.send_chat_action(message.chat.id, 'typing')
+        
+        # Call the HuggingFace API
+        completion = client.chat.completions.create(
+            model="deepseek-ai/DeepSeek-R1:novita",
+            messages=[
+                {
+                    "role": "user",
+                    "content": message.text # Pass the user's actual Telegram message to the AI
+                }
+            ],
+        )
+        
+        # Extract the AI's response content
+        ai_reply = completion.choices[0].message.content
+        
+        # Send the response back to the user
+        bot.reply_to(message, ai_reply)
+
+    except Exception as e:
+        print(f"Error: {e}")
+        bot.reply_to(message, "Sorry, I encountered an error while processing your request.")
+
+# 4. Flask Routes for Render.com Webhooks
+@app.route('/', methods=['GET'])
+def index():
+    # Render's health check route to ensure the server is alive
+    return "Bot is running perfectly!", 200
+
+@app.route('/' + BOT_TOKEN, methods=['POST'])
+def get_message():
+    # Telegram sends new messages to this hidden route
+    json_string = request.get_data().decode('utf-8')
+    update = telebot.types.Update.de_json(json_string)
+    bot.process_new_updates([update])
+    return "!", 200
+
+# 5. Start the Application
+if __name__ == "__main__":
+    bot.remove_webhook()
+    
+    # Render automatically sets 'RENDER_EXTERNAL_URL' (e.g., https://your-app.onrender.com)
+    render_url = os.environ.get("RENDER_EXTERNAL_URL")
+    
+    if render_url:
+        # Set Webhook for Render
+        bot.set_webhook(url=f"{render_url}/{BOT_TOKEN}")
+        print(f"Webhook set to {render_url}")
+    else:
+        # Local fallback testing
+        print("No Render URL found. (If running locally, this is normal but Webhooks won't work without ngrok/localtunnel)")
+
+    # Get the port assigned by Render (defaults to 5000 locally)
+    port = int(os.environ.get("PORT", 5000))
+    
+    # Run the Flask server
+    app.run(host="0.0.0.0", port=port)
